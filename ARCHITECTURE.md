@@ -354,13 +354,14 @@ Current command:
 
 ```text
 zstdscope inspect <FILE> [--json] [--max-input-bytes <BYTES>]
+    [--max-frames <COUNT>] [--max-blocks-per-frame <COUNT>] [--max-total-blocks <COUNT>]
 ```
 
 The CLI keeps parsing in the library. It opens the input file, rejects files larger than the configured byte limit before the full read when file metadata already proves the limit would be exceeded, and also caps the actual read at one byte beyond the limit so file growth cannot silently bypass the configured boundary. The default limit is 268,435,456 bytes (256 MiB); callers can deliberately raise or lower it with `--max-input-bytes`.
 
-After the bounded read succeeds, the CLI passes the complete byte slice to the existing public `inspect(&[u8])` API. The CLI does not contain an independent Zstandard parser, and the library API contract is unchanged.
+After the bounded read succeeds, the CLI passes the complete byte slice and configured counts to the existing public `inspect_with_limits()` API. The defaults are 16,384 top-level frames, 65,536 blocks per Standard Frame and 262,144 blocks across all Standard Frames. Each positive count option overrides its corresponding default independently. The CLI does not contain an independent Zstandard parser, and the library API contract is unchanged.
 
-This input-size guard bounds the encoded input buffer for the default CLI path but does not make inspection streaming: accepted input remains resident in memory, and metadata allocations remain governed separately by parser behavior or `inspect_with_limits()`. A streaming/file-backed inspection API is a later milestone and must not be simulated inside the CLI with duplicate parsing code.
+This input-size guard bounds the encoded input buffer for the default CLI path but does not make inspection streaming: accepted input remains resident in memory, and metadata allocations remain governed separately by the CLI's finite `inspect_with_limits()` counts. Both policies constrain resources without establishing a fixed process-memory ceiling. A streaming/file-backed inspection API is a later milestone and must not be simulated inside the CLI with duplicate parsing code.
 
 ## 13. Dependency policy
 
@@ -410,13 +411,13 @@ Primary controls:
 - checked integer arithmetic;
 - no copies of opaque payload data;
 - configurable metadata-count limits for callers that opt into them;
-- a default bounded encoded-input read in the CLI;
+- a default bounded encoded-input read and finite frame/block count limits in the CLI;
 - no project-authored `unsafe` in the initial parser;
 - typed errors;
 - targeted boundary tests;
 - fuzz testing.
 
-The CLI's default 256 MiB guard reduces the risk of an unexpectedly large whole-file allocation in normal CLI use. Raising `--max-input-bytes` is an explicit choice to accept a larger input buffer; it does not change the parser's in-memory architecture.
+The CLI's default 256 MiB guard reduces the risk of an unexpectedly large whole-file allocation in normal CLI use. Raising `--max-input-bytes` is an explicit choice to accept a larger input buffer; the metadata-limit options separately allow more retained metadata. Neither changes the parser's in-memory architecture.
 
 The "arbitrary input does not panic" invariant refers to malformed parser input; it does not claim recoverability from process-level failures such as global allocator exhaustion.
 
@@ -434,7 +435,7 @@ For complete standard frames, skippable frames, concatenation, empty/truncated i
 
 ### CLI boundary tests
 
-For input-size limits, exact-boundary acceptance, rejection before parsing, diagnostic behavior, and CLI help/default-policy visibility.
+For input-size and metadata-count limits, exact-boundary acceptance, rejection before parsing or before the next resource, diagnostic behavior, no partial inspection output, and CLI help/default-policy visibility.
 
 ### Reference-generated fixtures
 

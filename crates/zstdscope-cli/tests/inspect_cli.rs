@@ -137,6 +137,212 @@ fn inspect_help_documents_the_default_input_limit() {
     assert!(stdout.contains("268435456"));
 }
 
+// Hand-built structural-envelope fixtures with empty Raw blocks; these tests
+// exercise inspection counts, not decompression or checksum validity.
+fn standard_frame_with_blocks(count: usize) -> Vec<u8> {
+    assert!(count > 0);
+    let mut frame = STANDARD_MAGIC.to_le_bytes().to_vec();
+    frame.extend_from_slice(&[0, 0]);
+    for _ in 1..count {
+        frame.extend_from_slice(&[0, 0, 0]);
+    }
+    frame.extend_from_slice(&[1, 0, 0]);
+    frame
+}
+
+fn run_with_options(input: &[u8], options: &[&str]) -> Output {
+    let file = TempInput::new(input);
+    Command::new(binary())
+        .arg("inspect")
+        .arg(&file.path)
+        .args(options)
+        .output()
+        .expect("zstdscope binary must start")
+}
+
+fn assert_limit_error(output: Output, resource: &str, offset: usize, limit: usize, flag: &str) {
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = utf8(output.stderr);
+    assert!(stderr.contains(resource), "{stderr}");
+    assert!(
+        stderr.contains(&format!("byte offset {offset}")),
+        "{stderr}"
+    );
+    assert!(stderr.contains(&format!("limit is {limit}")), "{stderr}");
+    assert!(stderr.contains(flag), "{stderr}");
+}
+
+#[test]
+fn frame_limit_counts_standard_and_skippable_frames() {
+    let input = [minimal_standard_frame(), skippable_frame(&[])].concat();
+    let at_limit = run_with_options(&input, &["--max-frames", "2", "--json"]);
+    assert!(at_limit.status.success());
+    assert!(at_limit.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&at_limit.stdout).unwrap()["frames"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    for mode in [vec![], vec!["--json"]] {
+        let mut args = vec!["--max-frames", "1"];
+        args.extend(mode);
+        assert_limit_error(
+            run_with_options(&input, &args),
+            "Frames",
+            9,
+            1,
+            "--max-frames",
+        );
+    }
+}
+
+#[test]
+fn per_frame_limit_resets_at_the_next_frame() {
+    let frame = standard_frame_with_blocks(2);
+    let input = [frame.clone(), frame].concat();
+    assert!(
+        run_with_options(&input, &["--max-blocks-per-frame", "2"])
+            .status
+            .success()
+    );
+    assert_limit_error(
+        run_with_options(&input, &["--max-blocks-per-frame", "1", "--json"]),
+        "BlocksPerFrame",
+        9,
+        1,
+        "--max-blocks-per-frame",
+    );
+}
+
+#[test]
+fn total_block_limit_is_shared_across_frames() {
+    let frame = standard_frame_with_blocks(2);
+    let input = [frame.clone(), skippable_frame(&[]), frame].concat();
+    assert!(
+        run_with_options(&input, &["--max-total-blocks", "4"])
+            .status
+            .success()
+    );
+    assert_limit_error(
+        run_with_options(&input, &["--max-total-blocks", "3", "--json"]),
+        "TotalBlocks",
+        29,
+        3,
+        "--max-total-blocks",
+    );
+}
+
+#[test]
+fn each_default_metadata_limit_is_enforced() {
+    let frames = skippable_frame(&[]).repeat(16_385);
+    assert_limit_error(
+        run_with_options(&frames, &[]),
+        "Frames",
+        16_384 * 8,
+        16_384,
+        "--max-frames",
+    );
+    let blocks = standard_frame_with_blocks(65_537);
+    assert_limit_error(
+        run_with_options(&blocks, &[]),
+        "BlocksPerFrame",
+        6 + 65_536 * 3,
+        65_536,
+        "--max-blocks-per-frame",
+    );
+    let full_frame = standard_frame_with_blocks(65_536);
+    let mut total = full_frame.repeat(4);
+    total.extend_from_slice(&minimal_standard_frame());
+    assert_limit_error(
+        run_with_options(&total, &[]),
+        "TotalBlocks",
+        full_frame.len() * 4 + 6,
+        262_144,
+        "--max-total-blocks",
+    );
+}
+
+#[test]
+fn overriding_one_limit_does_not_disable_the_others() {
+    let blocks = standard_frame_with_blocks(65_537);
+    assert_limit_error(
+        run_with_options(&blocks, &["--max-frames", "100000"]),
+        "BlocksPerFrame",
+        6 + 65_536 * 3,
+        65_536,
+        "--max-blocks-per-frame",
+    );
+    let input = [minimal_standard_frame(), minimal_standard_frame()].concat();
+    assert_limit_error(
+        run_with_options(&input, &["--max-total-blocks", "500", "--max-frames", "1"]),
+        "Frames",
+        9,
+        1,
+        "--max-frames",
+    );
+    let accepted = run_with_options(
+        &input,
+        &[
+            "--max-frames",
+            "2",
+            "--max-blocks-per-frame",
+            "1",
+            "--max-total-blocks",
+            "2",
+            "--json",
+        ],
+    );
+    assert!(accepted.status.success());
+    assert!(accepted.stderr.is_empty());
+    let default = run_with_options(&input, &["--json"]);
+    assert_eq!(accepted.stdout, default.stdout);
+}
+
+#[test]
+fn metadata_limit_options_reject_invalid_counts() {
+    for flag in [
+        "--max-frames",
+        "--max-blocks-per-frame",
+        "--max-total-blocks",
+    ] {
+        for value in [
+            "0",
+            "-1",
+            "not-a-number",
+            "9999999999999999999999999999999999999",
+        ] {
+            let arg = format!("{flag}={value}");
+            let output = run_with_options(&minimal_standard_frame(), &[&arg]);
+            assert!(!output.status.success());
+            assert!(output.stdout.is_empty());
+            let stderr = utf8(output.stderr);
+            assert!(stderr.contains(flag), "{stderr}");
+            assert!(stderr.contains("invalid value"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn inspect_help_documents_the_default_metadata_limits() {
+    let output = Command::new(binary())
+        .args(["inspect", "--help"])
+        .output()
+        .expect("zstdscope binary must start");
+    assert!(output.status.success());
+    let stdout = utf8(output.stdout);
+    for (flag, limit) in [
+        ("--max-frames", "16384"),
+        ("--max-blocks-per-frame", "65536"),
+        ("--max-total-blocks", "262144"),
+    ] {
+        assert!(stdout.contains(flag));
+        assert!(stdout.contains(limit));
+    }
+}
+
 fn run_inspect(input: &[u8]) -> Output {
     let file = TempInput::new(input);
     Command::new(binary())

@@ -11,9 +11,12 @@ use std::{
 };
 
 use clap::{Parser, Subcommand};
-use zstdscope::{ZstdError, ZstdFile};
+use zstdscope::{InspectionLimits, ResourceLimitKind, ZstdError, ZstdFile};
 
 const DEFAULT_MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024;
+const DEFAULT_MAX_FRAMES: usize = 16_384;
+const DEFAULT_MAX_BLOCKS_PER_FRAME: usize = 65_536;
+const DEFAULT_MAX_TOTAL_BLOCKS: usize = 262_144;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -41,7 +44,23 @@ enum Command {
             value_name = "BYTES"
         )]
         max_input_bytes: u64,
+        /// Maximum number of top-level frames (Standard and Skippable).
+        #[arg(long, default_value_t = DEFAULT_MAX_FRAMES, value_name = "COUNT", value_parser = parse_positive_limit)]
+        max_frames: usize,
+        /// Maximum number of blocks in any one Standard Frame.
+        #[arg(long, default_value_t = DEFAULT_MAX_BLOCKS_PER_FRAME, value_name = "COUNT", value_parser = parse_positive_limit)]
+        max_blocks_per_frame: usize,
+        /// Maximum number of blocks across all Standard Frames.
+        #[arg(long, default_value_t = DEFAULT_MAX_TOTAL_BLOCKS, value_name = "COUNT", value_parser = parse_positive_limit)]
+        max_total_blocks: usize,
     },
+}
+
+fn parse_positive_limit(value: &str) -> Result<usize, String> {
+    value
+        .parse::<std::num::NonZeroUsize>()
+        .map(std::num::NonZeroUsize::get)
+        .map_err(|_| "expected a positive count representable on this platform".to_owned())
 }
 
 fn main() -> ExitCode {
@@ -66,7 +85,20 @@ fn run<W: Write>(cli: Cli, writer: &mut W) -> Result<(), CliError> {
             file,
             json,
             max_input_bytes,
-        } => inspect_file(file, json, max_input_bytes, writer),
+            max_frames,
+            max_blocks_per_frame,
+            max_total_blocks,
+        } => inspect_file(
+            file,
+            json,
+            max_input_bytes,
+            InspectionLimits {
+                max_frames,
+                max_blocks_per_frame,
+                max_total_blocks,
+            },
+            writer,
+        ),
     }
 }
 
@@ -74,10 +106,11 @@ fn inspect_file<W: Write>(
     path: PathBuf,
     json: bool,
     max_input_bytes: u64,
+    limits: InspectionLimits,
     writer: &mut W,
 ) -> Result<(), CliError> {
     let input = read_input_with_limit(&path, max_input_bytes)?;
-    let file = zstdscope::inspect(&input).map_err(CliError::Parse)?;
+    let file = zstdscope::inspect_with_limits(&input, limits).map_err(CliError::Parse)?;
     write_inspection(writer, &file, json)
 }
 
@@ -176,6 +209,17 @@ impl fmt::Display for CliError {
                 "input too large: {} exceeded the {limit} bytes limit (observed at least {observed} bytes); use --max-input-bytes to raise the limit",
                 path.display()
             ),
+            Self::Parse(source @ ZstdError::ResourceLimitExceeded { resource, .. }) => {
+                let flag = match resource {
+                    ResourceLimitKind::Frames => "--max-frames",
+                    ResourceLimitKind::BlocksPerFrame => "--max-blocks-per-frame",
+                    ResourceLimitKind::TotalBlocks => "--max-total-blocks",
+                };
+                write!(
+                    formatter,
+                    "parse error: {source}; use {flag} to raise the limit"
+                )
+            }
             Self::Parse(source) => write!(formatter, "parse error: {source}"),
             Self::Json(source) => write!(formatter, "JSON serialization error: {source}"),
             Self::Output(source) => write!(formatter, "output error: {source}"),

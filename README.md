@@ -179,7 +179,23 @@ zstdscope inspect large.zst --max-input-bytes 1073741824
 
 Raising the limit also raises the maximum memory commitment for the encoded input buffer. The CLI checks file size before the full read when possible and also bounds the actual read, so a file that grows while being read cannot silently bypass the configured limit.
 
-This CLI byte limit is separate from `inspect_with_limits()`, which only limits frame/block metadata counts in the library. Neither mechanism makes inspection streaming. A future streaming/file-backed library API remains the path for files that should not be held fully in memory.
+### Metadata count limits (unreleased)
+
+In the current development version (not the published CLI 0.3.0), `inspect` also applies finite metadata limits through the library's `inspect_with_limits()` API:
+
+| CLI option | Default | Counts |
+| --- | ---: | --- |
+| `--max-frames` | 16,384 | Standard and Skippable Frames |
+| `--max-blocks-per-frame` | 65,536 | Blocks in each Standard Frame |
+| `--max-total-blocks` | 262,144 | Blocks across all Standard Frames |
+
+Each option accepts a positive count and overrides only its own default. A count equal to the configured limit succeeds; attempting to parse one more frame or block returns a non-zero exit status and an error on stderr identifying the resource, byte offset, configured limit, and option to adjust it. No inspection output is emitted on parse failure, including in JSON mode. For example, for a known input with more than 16,384 frames:
+
+```text
+zstdscope inspect sample.zst --max-frames 32768
+```
+
+These bounds are independent of `--max-input-bytes`. Raising a limit explicitly accepts additional potential metadata allocation. Neither mechanism provides a fixed process-memory ceiling or makes inspection streaming. A future streaming/file-backed library API remains the path for files that should not be held fully in memory. The library's `inspect()` behavior remains unchanged.
 
 ### Versioned JSON output
 
@@ -267,7 +283,7 @@ Where the current reference specification and the RFC differ, the difference mus
 
 ZstdScope treats every input byte as untrusted. Parser reads and skips are bounds-checked, offset/size arithmetic is checked, opaque payloads are not copied into the inspection model, and the project forbids authored `unsafe` Rust in the core crate.
 
-The public parser APIs remain intentionally in-memory. `inspect_with_limits()` can bound frame/block metadata counts for untrusted inputs, while `inspect()` retains unlimited count behavior. The CLI adds a separate default 256 MiB encoded-input guard with `--max-input-bytes` as an explicit override, but any accepted CLI input is still held fully in memory. Streaming/file-backed inspection remains later hardening work.
+The public parser APIs remain intentionally in-memory. `inspect_with_limits()` can bound frame/block metadata counts for untrusted inputs, while `inspect()` retains unlimited count behavior. The CLI adds a separate default 256 MiB encoded-input guard with `--max-input-bytes` as an explicit override. The current development CLI also applies finite metadata-count defaults; any accepted CLI input is still held fully in memory. Streaming/file-backed inspection remains later hardening work.
 
 Parser fuzzing is available through `cargo-fuzz`; successful fuzz parses are also checked against structural model invariants. See [FUZZING.md](FUZZING.md) for setup, execution, and regression-handling instructions. Fuzzing is manual initially and is not part of normal pull-request CI.
 
