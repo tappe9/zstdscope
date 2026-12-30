@@ -180,7 +180,23 @@ zstdscope inspect large.zst --max-input-bytes 1073741824
 
 上限を引き上げるとencoded input bufferへ許容する最大メモリ量も増えます。CLIは可能な場合は全体read前にfile sizeを確認し、実際のread自体にも上限を適用するため、read中にファイルが増加しても設定上限をsilently bypassしません。
 
-CLIのbyte上限と、libraryの`inspect_with_limits()`によるmetadata件数上限は別のresource policyです。どちらもstreaming化するものではありません。
+### メタデータ件数上限（未公開）
+
+現在の開発版（公開済みCLI 0.3.0とは異なる）では、`inspect`はlibraryの`inspect_with_limits()`を利用し、メタデータの件数にも有限の上限を適用します。
+
+| CLIオプション | 既定値 | 対象 |
+| --- | ---: | --- |
+| `--max-frames` | 16,384 | StandardとSkippableの全Frame |
+| `--max-blocks-per-frame` | 65,536 | 各Standard Frame内のBlock |
+| `--max-total-blocks` | 262,144 | 全Standard FrameのBlock合計 |
+
+各オプションには正の整数を指定でき、それぞれの既定値だけが変更されます。上限と同数までは受け入れ、次のFrameまたはBlockで超過する場合は非0で終了し、対象、バイト位置、設定値、調整用オプションをstderrに出力します。JSONモードを含め、解析エラー時に途中の結果は出力しません。例えば16,384を超えるFrameを含むことが分かっているファイルを検査する場合:
+
+```text
+zstdscope inspect sample.zst --max-frames 32768
+```
+
+これらの件数上限は`--max-input-bytes`とは独立しています。上限を引き上げると追加のメタデータ割り当てを許容します。どちらもプロセス全体のメモリ量を固定したり、ストリーミング処理にしたりするものではありません。libraryの`inspect()`の動作は変わりません。
 
 ### Versioned JSON output
 
@@ -247,7 +263,7 @@ ZstdScopeは任意の入力byte列を信用しません。
 - configurable metadata count limits
 - CLI default 256 MiB encoded-input guard
 
-Public parser APIは入力全体をメモリ上で扱います。`inspect_with_limits()`はmetadata件数を制限し、CLIは別途encoded-input byte上限を持ちます。`--max-input-bytes`で上限を変更できますが、受け入れた入力は依然として全体がメモリ上に存在します。Streaming/file-backed APIは後続milestoneです。
+Public parser APIは入力全体をメモリ上で扱います。`inspect_with_limits()`はmetadata件数を制限し、CLIは別途encoded-input byte上限を持ちます。現在の開発版CLIではmetadata件数にも有限の既定値を適用します。`--max-input-bytes`で上限を変更できますが、受け入れた入力は依然として全体がメモリ上に存在します。Streaming/file-backed APIは後続milestoneです。
 
 CIではformat、Clippy、test、rustdoc、MSRV、Ubuntu/Windows/macOS、package/publish dry-run、packaged CLI smoke、WebAssembly compile、advisory/license/source policyを検証します。詳細は[Supply-chain policy](docs/SUPPLY-CHAIN.md)と[SECURITY.md](SECURITY.md)を参照してください。
 

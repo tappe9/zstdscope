@@ -4,6 +4,13 @@ All notable ZstdScope project releases are documented here.
 
 The reusable `zstdscope` library and the `zstdscope-cli` package use independent versions from the v0.3 project release onward. Each entry states the affected package versions explicitly.
 
+## Unreleased
+
+### Changed
+
+- The CLI uses the existing `inspect_with_limits()` API to bound metadata by default: 16,384 frames, 65,536 blocks per frame and 262,144 total blocks. Each limit has an independent positive-count flag. Limit failures report the resource, offset, configured limit and adjustment flag without partial inspection output. The 256 MiB encoded-input guard, library API, JSON schema v1 and Rust 1.85 MSRV remain unchanged.
+- Files exceeding these new defaults now require an explicit limit override; this is an intentional CLI behavior change. No package version or release status is changed here.
+
 ## [v0.3.0] - 2026-08-27
 
 ### Package versions
